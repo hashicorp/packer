@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	packersdk "github.com/hashicorp/packer-plugin-sdk/packer"
 	"github.com/hashicorp/packer/builder/null"
 	"github.com/hashicorp/packer/packer"
+	"github.com/zclconf/go-cty/cty"
 )
 
 func TestParse_datasource(t *testing.T) {
@@ -260,4 +262,41 @@ func TestParse_datasource(t *testing.T) {
 	}
 
 	testParse(t, tests)
+}
+
+func TestFilterDatasourceOutputsFromLogs(t *testing.T) {
+	value := cty.ObjectVal(map[string]cty.Value{
+		"secret": cty.StringVal("ds-secret-value-1f8e"),
+		"nested": cty.ListVal([]cty.Value{cty.StringVal("ds-nested-secret-9c2a")}),
+		"public": cty.StringVal("ds-public-value-4b7d"),
+	})
+
+	filterDatasourceOutputsFromLogs(
+		&packersdk.MockDatasource{SensitiveOutputNames: []string{"secret", "nested", "missing"}},
+		value,
+	)
+
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"ds-secret-value-1f8e", "<sensitive>"},
+		{"ds-nested-secret-9c2a", "<sensitive>"},
+		{"ds-public-value-4b7d", "ds-public-value-4b7d"},
+	}
+	for _, tt := range tests {
+		if got := packersdk.LogSecretFilter.FilterString(tt.in); got != tt.want {
+			t.Errorf("FilterString(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestFilterDatasourceOutputsFromLogs_Unknown(t *testing.T) {
+	value := cty.UnknownVal(cty.Object(map[string]cty.Type{"secret": cty.String}))
+
+	// Must not panic on placeholder values from skipped execution.
+	filterDatasourceOutputsFromLogs(
+		&packersdk.MockDatasource{SensitiveOutputNames: []string{"secret"}},
+		value,
+	)
 }

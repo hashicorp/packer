@@ -482,6 +482,7 @@ func (cfg *PackerConfig) recursivelyEvaluateDatasources(ref DatasourceRef, depen
 		})
 		return dependencies, diags
 	}
+	filterDatasourceOutputsFromLogs(datasource, realValue)
 
 	ds.value = realValue
 	cfg.Datasources[ref] = ds
@@ -521,6 +522,7 @@ func (cfg *PackerConfig) evaluateDatasource(ds DatasourceBlock, skipExecution bo
 		})
 		return diags
 	}
+	filterDatasourceOutputsFromLogs(datasource, realValue)
 
 	ds.value = realValue
 	cfg.Datasources[ds.Ref()] = ds
