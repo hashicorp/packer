@@ -1,5 +1,13 @@
 # 📦 Changelog
 
+## Unreleased
+
+### IMPROVEMENTS:
+
+* command: explain that build colors distinguish builders and that errors are
+  red by default in `packer build -help`.
+    [GH-13761](https://github.com/hashicorp/packer/pull/13761)
+
 ## 1.16.3 (November 25, 2026)
 
 ### NOTES:
