@@ -460,6 +460,8 @@ Usage: packer build [options] TEMPLATE
   Will execute multiple builds in parallel as defined in the template.
   The various artifacts created by the template will be outputted.
 
+  Colored build prefixes distinguish parallel builds. Error messages are red by default.
+
 Options:
 
   -color=false                  Disable color output. (Default: color)
