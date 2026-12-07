@@ -647,38 +647,70 @@ func variableTransposeTemplatingCalls(s []byte) (isLocal bool, body []byte) {
 	return isLocal, str.Bytes()
 }
 
-// referencedUserVariables executes parts of blocks as go template files finding user variables referenced
+// referencedUserVariables parses parts of blocks as go template files finding user variables referenced
 // within the template. This function should be called once to extract those variables referenced via the {{user `...`}}
 // template function. The resulting map will contain variables defined in the JSON variables property, and some that
 // are declared via var-files; to avoid duplicates the results of this function should be reconciled against tpl.Variables.
 func referencedUserVariables(s []byte) map[string]*template.Variable {
-	userVars := make([]string, 0)
-	funcMap := texttemplate.FuncMap{
-		"user": func(in string) string {
-			userVars = append(userVars, in)
-			return ""
-		},
-	}
-
-	tpl, err := texttemplate.New("hcl2_upgrade").
-		Funcs(funcMap).
-		Parse(string(s))
-	if err != nil {
-		return nil
-	}
-
-	if err := tpl.Execute(&bytes.Buffer{}, nil); err != nil {
+	// Only the calls to user matter here, so the template is parsed without
+	// checking that the functions it calls exist. Otherwise any other call,
+	// like {{timestamp}}, fails the parsing and hides every user variable
+	// referenced within the template.
+	tree := parse.New("hcl2_upgrade")
+	tree.Mode = parse.SkipFuncCheck
+	if _, err := tree.Parse(string(s), "", "", map[string]*parse.Tree{}); err != nil {
 		return nil
 	}
 
 	vars := make(map[string]*template.Variable)
-	for _, v := range userVars {
+	for _, v := range userVariableNames(tree.Root) {
 		vars[v] = &template.Variable{
 			Key:      v,
 			Required: true,
 		}
 	}
 	return vars
+}
+
+// userVariableNames returns the names of the variables passed to the user
+// template function within nd and its children.
+func userVariableNames(nd parse.Node) []string {
+	var names []string
+	walk := func(nodes ...parse.Node) {
+		for _, node := range nodes {
+			names = append(names, userVariableNames(node)...)
+		}
+	}
+
+	switch node := nd.(type) {
+	case *parse.ListNode:
+		if node != nil {
+			walk(node.Nodes...)
+		}
+	case *parse.ActionNode:
+		walk(node.Pipe)
+	case *parse.IfNode:
+		walk(node.Pipe, node.List, node.ElseList)
+	case *parse.RangeNode:
+		walk(node.Pipe, node.List, node.ElseList)
+	case *parse.WithNode:
+		walk(node.Pipe, node.List, node.ElseList)
+	case *parse.PipeNode:
+		for _, cmd := range node.Cmds {
+			walk(cmd)
+		}
+	case *parse.CommandNode:
+		if len(node.Args) == 2 {
+			fn, isFunc := node.Args[0].(*parse.IdentifierNode)
+			name, isString := node.Args[1].(*parse.StringNode)
+			if isFunc && isString && fn.Ident == "user" {
+				names = append(names, name.Text)
+			}
+		}
+		// Arguments can themselves be parenthesized pipelines.
+		walk(node.Args...)
+	}
+	return names
 }
 
 func jsonBodyToHCL2Body(out *hclwrite.Body, kvs map[string]interface{}) {

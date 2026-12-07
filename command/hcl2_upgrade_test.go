@@ -6,6 +6,7 @@ package command
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -36,6 +37,7 @@ func Test_hcl2_upgrade(t *testing.T) {
 		{folder: "variables-with-variables", flags: []string{}, exitCode: 0},
 		{folder: "complete-variables-with-template-engine", flags: []string{}, exitCode: 0},
 		{folder: "undeclared-variables", flags: []string{}, exitCode: 0},
+		{folder: "undeclared-variables-with-functions", flags: []string{}, exitCode: 0},
 		{folder: "varfile-with-no-variables-block", flags: []string{}, exitCode: 0},
 		{folder: "bundled-plugin-used", flags: []string{}, exitCode: 0},
 	}
@@ -68,6 +70,77 @@ func Test_hcl2_upgrade(t *testing.T) {
 
 			if diff := cmp.Diff(expected, actual); diff != "" {
 				t.Fatalf("unexpected output: %s", diff)
+			}
+		})
+	}
+}
+
+func Test_referencedUserVariables(t *testing.T) {
+	tc := []struct {
+		name     string
+		template string
+		expected []string
+	}{
+		{
+			name:     "only user calls",
+			template: "{{user `foo`}} {{ user `bar` }}",
+			expected: []string{"bar", "foo"},
+		},
+		{
+			name:     "no user calls",
+			template: "{{timestamp}}",
+			expected: []string{},
+		},
+		{
+			name:     "with build variables",
+			template: "{{.Vars}} {{user `foo`}} '{{.Path}}'",
+			expected: []string{"foo"},
+		},
+		{
+			name:     "with other template engine functions",
+			template: "{{user `foo`}}-{{timestamp}}-{{isotime `2006`}}-{{env `HOME`}}",
+			expected: []string{"foo"},
+		},
+		{
+			name:     "with functions hcl2_upgrade cannot convert",
+			template: "{{user `foo`}} {{vault `/secret/data/x` `key`}} {{consul_key `x`}}",
+			expected: []string{"foo"},
+		},
+		{
+			name:     "in a pipeline",
+			template: "{{user `foo` | upper}}",
+			expected: []string{"foo"},
+		},
+		{
+			name:     "as a function argument",
+			template: "{{upper (user `foo`)}}",
+			expected: []string{"foo"},
+		},
+		{
+			name:     "in a conditional",
+			template: "{{if user `foo`}}{{user `bar`}}{{end}}",
+			expected: []string{"bar", "foo"},
+		},
+		{
+			name:     "invalid template",
+			template: "{{user `foo`",
+			expected: []string{},
+		},
+	}
+
+	for _, tc := range tc {
+		t.Run(tc.name, func(t *testing.T) {
+			actual := []string{}
+			for name, variable := range referencedUserVariables([]byte(tc.template)) {
+				if variable.Key != name || !variable.Required {
+					t.Errorf("unexpected variable for %q: %#v", name, variable)
+				}
+				actual = append(actual, name)
+			}
+			sort.Strings(actual)
+
+			if diff := cmp.Diff(tc.expected, actual); diff != "" {
+				t.Fatalf("unexpected user variables: %s", diff)
 			}
 		})
 	}
