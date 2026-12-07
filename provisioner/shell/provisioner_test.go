@@ -4,6 +4,9 @@
 package shell
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -652,5 +655,73 @@ func generatedData() map[string]interface{} {
 		"PackerHTTPAddr": commonsteps.HttpAddrNotImplemented,
 		"PackerHTTPIP":   commonsteps.HttpIPNotImplemented,
 		"PackerHTTPPort": commonsteps.HttpPortNotImplemented,
+	}
+}
+
+// flakyEnvVarFileCommunicator fails the first chmod of the uploaded env var
+// file, as a transient error would (for example a disconnect during a
+// reboot), and records the data of every upload.
+type flakyEnvVarFileCommunicator struct {
+	packersdk.MockCommunicator
+	failedChmod bool
+	uploads     map[string][]string
+}
+
+func (c *flakyEnvVarFileCommunicator) Start(ctx context.Context, cmd *packersdk.RemoteCmd) error {
+	if !c.failedChmod && strings.HasPrefix(cmd.Command, "chmod 0600 ") {
+		c.failedChmod = true
+		return fmt.Errorf("transient error")
+	}
+	return c.MockCommunicator.Start(ctx, cmd)
+}
+
+func (c *flakyEnvVarFileCommunicator) Upload(path string, r io.Reader, fi *os.FileInfo) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	if c.uploads == nil {
+		c.uploads = map[string][]string{}
+	}
+	c.uploads[path] = append(c.uploads[path], string(data))
+	return nil
+}
+
+func TestProvisioner_envVarFileUploadRetry(t *testing.T) {
+	config := testConfig()
+	config["use_env_var_file"] = true
+	config["environment_vars"] = []string{"FOO=bar"}
+	config["start_retry_timeout"] = "10s"
+	config["skip_clean"] = true
+
+	p := new(Provisioner)
+	if err := p.Prepare(config); err != nil {
+		t.Fatalf("should not have error: %s", err)
+	}
+
+	comm := &flakyEnvVarFileCommunicator{}
+	ui := packersdk.TestUi(t)
+	if err := p.Provision(context.Background(), ui, comm, generatedData()); err != nil {
+		t.Fatalf("should not have error: %s", err)
+	}
+
+	if !comm.failedChmod {
+		t.Fatal("expected the first chmod of the env var file to fail")
+	}
+
+	var envVarFileUploads []string
+	for path, uploads := range comm.uploads {
+		if strings.Contains(path, "/varfile_") {
+			envVarFileUploads = append(envVarFileUploads, uploads...)
+		}
+	}
+	if len(envVarFileUploads) != 2 {
+		t.Fatalf("expected 2 env var file uploads, got %d", len(envVarFileUploads))
+	}
+	expected := p.createEnvVarFileContent()
+	for i, data := range envVarFileUploads {
+		if data != expected {
+			t.Fatalf("env var file upload %d sent %q, expected %q", i, data, expected)
+		}
 	}
 }

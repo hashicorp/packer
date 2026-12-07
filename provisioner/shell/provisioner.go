@@ -244,6 +244,9 @@ func (p *Provisioner) Provision(ctx context.Context, ui packersdk.Ui, comm packe
 			return fmt.Errorf("Error preparing shell script: %s", err)
 		}
 		defer os.Remove(tf.Name())
+		// Keep the file open until every upload attempt is done: a retry
+		// seeks back to the start and uploads it again.
+		defer tf.Close()
 
 		// Write our contents to it
 		writer := bufio.NewWriter(tf)
@@ -273,7 +276,6 @@ func (p *Provisioner) Provision(ctx context.Context, ui packersdk.Ui, comm packe
 			if err := comm.Upload(remoteVFName, r, nil); err != nil {
 				return fmt.Errorf("Error uploading envVarFile: %s", err)
 			}
-			tf.Close()
 
 			cmd = &packersdk.RemoteCmd{
 				Command: fmt.Sprintf("chmod 0600 %s", remoteVFName),
