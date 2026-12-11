@@ -28,10 +28,21 @@ jobs:
       - name: Search
         if: github.event.action == 'labeled'
         id: search
-        uses: tomhjp/gh-action-jira-search@04700b457f317c3e341ce90da5a3ff4ce058f2fa # v0.2.2
-        with:
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           # cf[10089] is Issue Link (use JIRA API to retrieve)
-          jql: 'project = "HPR" AND cf[10089] = "${{ github.event.issue.html_url }}"'
+          JQL: 'project = "HPR" AND cf[10089] = "${{ github.event.issue.html_url }}"'
+        run: |
+          keys=$(curl -fsS -u "$JIRA_USER_EMAIL:$JIRA_API_TOKEN" -G "${JIRA_BASE_URL%/}/rest/api/3/search/jql" \
+            --data-urlencode "jql=$JQL" --data-urlencode "fields=summary" --data-urlencode "maxResults=2" \
+            | jq -r '.issues[].key')
+          if [ "$(printf '%s\n' "$keys" | grep -c .)" -gt 1 ]; then
+            echo "jql does not uniquely identify an issue"
+            exit 1
+          fi
+          echo "issue=$keys" >> "$GITHUB_OUTPUT"
 
 
       - name: Set type
