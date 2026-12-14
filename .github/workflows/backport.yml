@@ -16,7 +16,7 @@ jobs:
       contents: none
     if: github.event.pull_request.merged
     runs-on: ubuntu-latest
-    container: hashicorpdev/backport-assistant:v0.5.8
+    container: hashicorpdev/backport-assistant:v0.5.8@sha256:b18bc289f405beb58aa22a1b4b3bdac42394fad602541ed94a0f9c5e3f66f954
     steps:
       - name: Backport changes to stable-website
         run: |

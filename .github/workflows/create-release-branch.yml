@@ -1,5 +1,7 @@
 name: Create a release branch
 on: [workflow_dispatch]
+permissions:
+  contents: write # hashicorp/actions-create-release-branch pushes the new branch with the checkout credentials
 jobs:
   create-branch:
     runs-on: ubuntu-latest
