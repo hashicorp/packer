@@ -245,6 +245,17 @@ func (p *PostProcessor) PostProcess(
 		}
 	}
 
+	// Writers flush buffered data and trailers on close, so the archive is only
+	// complete once these succeed. The deferred calls above cover early returns.
+	if output != outputFile {
+		if err := output.Close(); err != nil {
+			return nil, false, false, fmt.Errorf("failed to finish writing %s: %s", target, err)
+		}
+	}
+	if err := outputFile.Close(); err != nil {
+		return nil, false, false, fmt.Errorf("failed to close %s: %s", target, err)
+	}
+
 	ui.Say(fmt.Sprintf("Archive %s completed", target))
 
 	return newArtifact, false, false, nil
@@ -376,7 +387,6 @@ func makePgzipWriter(output io.WriteCloser, compressionLevel int) (io.WriteClose
 
 func createTarArchive(files []string, output io.WriteCloser) error {
 	archive := tar.NewWriter(output)
-	defer archive.Close()
 
 	for _, path := range files {
 		file, err := os.Open(path)
@@ -406,12 +416,11 @@ func createTarArchive(files []string, output io.WriteCloser) error {
 			return fmt.Errorf("Failed to copy %s data to archive: %s", path, err)
 		}
 	}
-	return nil
+	return archive.Close()
 }
 
 func createZipArchive(files []string, output io.WriteCloser) error {
 	archive := zip.NewWriter(output)
-	defer archive.Close()
 
 	for _, path := range files {
 		path = filepath.ToSlash(path)
@@ -432,5 +441,5 @@ func createZipArchive(files []string, output io.WriteCloser) error {
 			return fmt.Errorf("Failed to copy %s data to archive: %s", path, err)
 		}
 	}
-	return nil
+	return archive.Close()
 }
