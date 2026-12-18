@@ -160,7 +160,7 @@ func TestSourceUseBlock_builderVariables(t *testing.T) {
 	tests := []struct {
 		name     string
 		source   SourceUseBlock
-		expected map[string]interface{}
+		expected map[string]any
 	}{
 		{
 			name: "default source name",
@@ -170,7 +170,7 @@ func TestSourceUseBlock_builderVariables(t *testing.T) {
 					Name: "source1",
 				},
 			},
-			expected: map[string]interface{}{
+			expected: map[string]any{
 				"packer_build_name":   "source1",
 				"packer_builder_type": "amazon-ebs",
 			},
@@ -184,7 +184,7 @@ func TestSourceUseBlock_builderVariables(t *testing.T) {
 				},
 				LocalName: "workshop",
 			},
-			expected: map[string]interface{}{
+			expected: map[string]any{
 				"packer_build_name":   "workshop",
 				"packer_builder_type": "amazon-ebs",
 			},
