@@ -270,7 +270,7 @@ func buildPluginFiles(t *testing.T, source string, releases []fakeRelease) map[s
 	parts := strings.Split(source, "/")
 	plugin := "packer-plugin-" + parts[len(parts)-1]
 
-	indexVersions := map[string]interface{}{}
+	indexVersions := map[string]any{}
 	for _, rel := range releases {
 		indexVersions[rel.version] = map[string]string{}
 
@@ -317,7 +317,7 @@ func buildPluginFiles(t *testing.T, source string, releases []fakeRelease) map[s
 	}
 
 	if releases != nil {
-		indexBytes, err := json.Marshal(map[string]interface{}{"versions": indexVersions})
+		indexBytes, err := json.Marshal(map[string]any{"versions": indexVersions})
 		if err != nil {
 			t.Fatal(err)
 		}
