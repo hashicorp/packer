@@ -266,7 +266,6 @@ func (b *CoreBuild) Prepare() (warn []string, err error) {
 }
 
 // Runs the actual build. Prepare must be called prior to running this.
-// Runs the actual build. Prepare must be called prior to running this.
 func (b *CoreBuild) Run(ctx context.Context, originalUi packersdk.Ui) ([]packersdk.Artifact, error) {
 	if !b.prepareCalled {
 		panic("Prepare must be called first")
