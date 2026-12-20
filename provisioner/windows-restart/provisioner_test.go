@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -334,5 +336,90 @@ func TestProvision_Cancel(t *testing.T) {
 	// Expect interrupt error
 	if err := <-done; err == nil {
 		t.Fatal("should have error")
+	}
+}
+
+type tryCheckRebootResult struct {
+	exitStatus int
+	stderr     string
+}
+
+// tryCheckRebootCommunicator returns the next result for each TryCheckReboot
+// command, and exit status 0 for any other command.
+type tryCheckRebootCommunicator struct {
+	packersdk.MockCommunicator
+	results []tryCheckRebootResult
+}
+
+func (c *tryCheckRebootCommunicator) Start(ctx context.Context, rc *packersdk.RemoteCmd) error {
+	result := tryCheckRebootResult{}
+	if rc.Command == TryCheckReboot {
+		result, c.results = c.results[0], c.results[1:]
+	}
+	go func() {
+		if result.stderr != "" {
+			io.WriteString(rc.Stderr, result.stderr+"\n")
+		}
+		rc.SetExited(result.exitStatus)
+	}()
+	return nil
+}
+
+func runWaitForRestart(t *testing.T, results []tryCheckRebootResult) *packersdk.BasicUi {
+	t.Helper()
+	tryCheckRebootSleepOld := tryCheckRebootSleep
+	waitForCommunicatorOld := waitForCommunicator
+	defer func() {
+		tryCheckRebootSleep = tryCheckRebootSleepOld
+		waitForCommunicator = waitForCommunicatorOld
+	}()
+	tryCheckRebootSleep = time.Millisecond
+	waitForCommunicator = func(context.Context, *Provisioner) error {
+		return nil
+	}
+
+	ui := testUi()
+	p := new(Provisioner)
+	if err := p.Prepare(testConfig()); err != nil {
+		t.Fatalf("err: %s", err)
+	}
+	p.ui = ui
+	p.cancel = make(chan struct{})
+
+	comm := &tryCheckRebootCommunicator{results: results}
+	if err := waitForRestart(context.Background(), p, comm); err != nil {
+		t.Fatalf("err: %s", err)
+	}
+	if len(comm.results) != 0 {
+		t.Fatalf("expected every TryCheckReboot result to be used, %d left", len(comm.results))
+	}
+	return ui
+}
+
+func TestProvision_waitForRestartShutdownInProgress(t *testing.T) {
+	ui := runWaitForRestart(t, []tryCheckRebootResult{
+		{exitStatus: 1190, stderr: "A system shutdown has already been scheduled.(1190)"},
+		{exitStatus: 1115, stderr: "A system shutdown is in progress.(1115)"},
+		{exitStatus: 1115, stderr: "A system shutdown is in progress.(1115)"},
+		{exitStatus: 0},
+	})
+
+	output := ui.Writer.(*bytes.Buffer).String()
+	if count := strings.Count(output, "Waiting for the shutdown to finish..."); count != 1 {
+		t.Fatalf("expected the shutdown message once, got %d times in: %s", count, output)
+	}
+	if errorOutput := ui.ErrorWriter.(*bytes.Buffer).String(); errorOutput != "" {
+		t.Fatalf("expected no error output, got: %s", errorOutput)
+	}
+}
+
+func TestProvision_waitForRestartShowsUnexpectedOutput(t *testing.T) {
+	ui := runWaitForRestart(t, []tryCheckRebootResult{
+		{exitStatus: 5, stderr: "Access is denied.(5)"},
+		{exitStatus: 0},
+	})
+
+	if errorOutput := ui.ErrorWriter.(*bytes.Buffer).String(); !strings.Contains(errorOutput, "Access is denied.(5)") {
+		t.Fatalf("expected the command's error output, got: %s", errorOutput)
 	}
 }

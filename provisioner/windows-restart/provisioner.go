@@ -30,6 +30,7 @@ var DefaultRestartCheckCommand = winrm.Powershell(`echo ("{0} restarted." -f [Sy
 var retryableSleep = 5 * time.Second
 var TryCheckReboot = `shutdown /r /f /t 60 /c "packer restart test"`
 var AbortReboot = `shutdown /a`
+var tryCheckRebootSleep = 10 * time.Second
 
 var DefaultRegistryKeys = []string{
 	"HKLM:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending",
@@ -143,24 +144,35 @@ var waitForRestart = func(ctx context.Context, p *Provisioner, comm packersdk.Co
 	trycommand := TryCheckReboot
 	abortcommand := AbortReboot
 
+	shutdownReported := false
+
 	// Stolen from Vagrant reboot checker
 	for {
 		log.Printf("Check if machine is rebooting...")
 		cmd = &packersdk.RemoteCmd{Command: trycommand}
-		err = cmd.RunWithUi(ctx, comm, ui)
+		cmdUi := &capturedUi{ui: ui}
+		err = cmd.RunWithUi(ctx, comm, cmdUi)
 		if err != nil {
 			// Couldn't execute, we assume machine is rebooting already
 			break
+		}
+		rebootInProgress := cmd.ExitStatus() == 1115 || cmd.ExitStatus() == 1190 || cmd.ExitStatus() == 1717
+		if !rebootInProgress && cmd.ExitStatus() != 0 {
+			cmdUi.Replay()
 		}
 		if cmd.ExitStatus() == 1 {
 			// SSH provisioner, and we're already rebooting. SSH can reconnect
 			// without our help; exit this wait loop.
 			break
 		}
-		if cmd.ExitStatus() == 1115 || cmd.ExitStatus() == 1190 || cmd.ExitStatus() == 1717 {
+		if rebootInProgress {
 			// Reboot already in progress but not completed
 			log.Printf("Reboot already in progress, waiting...")
-			time.Sleep(10 * time.Second)
+			if !shutdownReported {
+				ui.Say("Waiting for the shutdown to finish...")
+				shutdownReported = true
+			}
+			time.Sleep(tryCheckRebootSleep)
 		}
 		if cmd.ExitStatus() == 0 {
 			// Cancel reboot we created to test if machine was already rebooting
