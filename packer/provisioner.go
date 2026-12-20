@@ -14,6 +14,7 @@ import (
 
 	hcpSbomProvisioner "github.com/hashicorp/packer/provisioner/hcp-sbom"
 
+	"github.com/hako/durafmt"
 	hcpPackerModels "github.com/hashicorp/hcp-sdk-go/clients/cloud-packer-service/stable/2023-01-01/models"
 	"github.com/klauspost/compress/zstd"
 
@@ -34,13 +35,16 @@ type ProvisionHook struct {
 	// The provisioners to run as part of the hook. These should already
 	// be prepared (by calling Prepare) at some earlier stage.
 	Provisioners []*HookedProvisioner
+
+	// MachineReadable is true when the build's real UI is machine-readable.
+	MachineReadable bool
 }
 
 // BuilderDataCommonKeys is the list of common keys that all builder will
 // return
 var BuilderDataCommonKeys = []string{
 	"ID",
-	// The following correspond to communicator-agnostic functions that are		}
+	// The following correspond to communicator-agnostic functions that are
 	// part of the SSH and WinRM communicator implementations. These functions
 	// are not part of the communicator interface, but are stored on the
 	// Communicator Config and return the appropriate values rather than
@@ -125,6 +129,10 @@ func (h *ProvisionHook) Run(ctx context.Context, name string, ui packersdk.Ui, c
 				"`communicator` config was set to \"none\". If you have any provisioners\n" +
 				"then a communicator is required. Please fix this to continue.")
 	}
+
+	// Let wrapped provisioners know whether the build UI is machine-readable.
+	ctx = context.WithValue(ctx, machineReadableCtxKey{}, h.MachineReadable)
+
 	for _, p := range h.Provisioners {
 		ts := CheckpointReporter.AddSpan(p.TypeName, "provisioner", p.Config)
 
@@ -189,6 +197,10 @@ func WrapProvisionerWithOptions(provisioner packersdk.Provisioner, opts Provisio
 type PausedProvisioner struct {
 	PauseBefore time.Duration
 	Provisioner packersdk.Provisioner
+
+	// updateInterval controls how often the remaining time is printed.
+	// Zero means the default (10s). Tests set a small value.
+	updateInterval time.Duration
 }
 
 func (p *PausedProvisioner) ConfigSpec() hcldec.ObjectSpec { return p.ConfigSpec() }
@@ -197,17 +209,69 @@ func (p *PausedProvisioner) Prepare(raws ...interface{}) error {
 	return p.Provisioner.Prepare(raws...)
 }
 
+const defaultPauseUpdateInterval = 10 * time.Second
+
+type machineReadableCtxKey struct{}
+
+// machineReadableFromContext reports whether the build's UI is machine-readable.
+func machineReadableFromContext(ctx context.Context) bool {
+	v, _ := ctx.Value(machineReadableCtxKey{}).(bool)
+	return v
+}
+
 func (p *PausedProvisioner) Provision(ctx context.Context, ui packersdk.Ui, comm packersdk.Communicator, generatedData map[string]interface{}) error {
+	ui.Say(fmt.Sprintf("Pausing %s before the next provisioner...", p.PauseBefore))
+
+	interval := p.updateInterval
+	if interval <= 0 {
+		interval = defaultPauseUpdateInterval
+	}
+
+	// A nil channel blocks forever in a select, which disables the
+	// countdown for machine-readable output.
+	var tick <-chan time.Time
+	if !machineReadableFromContext(ctx) {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+
+	deadline := time.Now().Add(p.PauseBefore)
+	timer := time.NewTimer(p.PauseBefore)
+	defer timer.Stop()
 
 	// Use a select to determine if we get cancelled during the wait
-	ui.Say(fmt.Sprintf("Pausing %s before the next provisioner...", p.PauseBefore))
-	select {
-	case <-time.After(p.PauseBefore):
-	case <-ctx.Done():
-		return ctx.Err()
+	for waiting := true; waiting; {
+		select {
+		case <-timer.C:
+			waiting = false
+		case <-tick:
+			if left := time.Until(deadline); left > 0 {
+				ui.Say(fmt.Sprintf("%s left until the next provisioner",
+					durafmt.Parse(left.Round(time.Second)).LimitFirstN(2)))
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	return p.Provisioner.Provision(ctx, ui, comm, generatedData)
+}
+
+// isMachineReadableUi reports whether ui, possibly wrapped in TargetedUI,
+// is a MachineReadableUi. It only works on the main-process UI, not on UIs
+// received over RPC.
+func isMachineReadableUi(ui packersdk.Ui) bool {
+	for {
+		switch u := ui.(type) {
+		case *MachineReadableUi:
+			return true
+		case *TargetedUI:
+			ui = u.Ui
+		default:
+			return false
+		}
+	}
 }
 
 // RetriedProvisioner is a Provisioner implementation that retries
