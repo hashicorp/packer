@@ -302,14 +302,19 @@ func filterVarsFromLogs(inputOrLocal Variables) {
 		if !variable.Sensitive {
 			continue
 		}
-		value := variable.Value()
-		_ = cty.Walk(value, func(_ cty.Path, nested cty.Value) (bool, error) {
-			if nested.IsWhollyKnown() && !nested.IsNull() && nested.Type().Equals(cty.String) {
-				packer.RegisterSecret(nested.AsString())
-			}
-			return true, nil
-		})
+		registerSecretValue(variable.Value())
 	}
+}
+
+// registerSecretValue hides every known string within value from Packer's UI
+// and logs.
+func registerSecretValue(value cty.Value) {
+	_ = cty.Walk(value, func(_ cty.Path, nested cty.Value) (bool, error) {
+		if nested.IsWhollyKnown() && !nested.IsNull() && nested.Type().Equals(cty.String) {
+			packer.RegisterSecret(nested.AsString())
+		}
+		return true, nil
+	})
 }
 
 func (cfg *PackerConfig) detectBuildPrereqDependencies() hcl.Diagnostics {

@@ -52,6 +52,19 @@ func (d *cmdDatasource) Execute() (cty.Value, error) {
 	return d.d.Execute()
 }
 
+func (d *cmdDatasource) SensitiveOutputs() []string {
+	defer func() {
+		r := recover()
+		d.checkExit(r, nil)
+	}()
+
+	s, ok := d.d.(packersdk.SensitiveOutputer)
+	if !ok {
+		return nil
+	}
+	return s.SensitiveOutputs()
+}
+
 func (d *cmdDatasource) checkExit(p interface{}, cb func()) {
 	if d.client.Exited() && cb != nil {
 		cb()

@@ -164,3 +164,17 @@ func (p *Parser) decodeDataBlock(block *hcl.Block) (*DatasourceBlock, hcl.Diagno
 
 	return r, diags
 }
+
+// filterDatasourceOutputsFromLogs hides the outputs that a data source declares
+// sensitive from Packer's UI and logs.
+func filterDatasourceOutputsFromLogs(datasource packersdk.Datasource, value cty.Value) {
+	s, ok := datasource.(packersdk.SensitiveOutputer)
+	if !ok || value.IsNull() || !value.IsKnown() || !value.Type().IsObjectType() {
+		return
+	}
+	for _, name := range s.SensitiveOutputs() {
+		if value.Type().HasAttribute(name) {
+			registerSecretValue(value.GetAttr(name))
+		}
+	}
+}
