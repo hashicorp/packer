@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,6 +154,125 @@ func TestPausedProvisionerProvision_waits(t *testing.T) {
 
 	if err != nil {
 		t.Fatalf("prov failed: %v", err)
+	}
+}
+
+// sayRecorderUi records everything passed to Say. Only Say is implemented;
+// calling any other method would panic on the nil embedded Ui.
+type sayRecorderUi struct {
+	packersdk.Ui
+	said []string
+}
+
+func (u *sayRecorderUi) Say(message string) {
+	u.said = append(u.said, message)
+}
+
+func TestPausedProvisionerProvision_countdown(t *testing.T) {
+	ui := &sayRecorderUi{}
+	prov := &PausedProvisioner{
+		PauseBefore:    150 * time.Millisecond,
+		updateInterval: 30 * time.Millisecond,
+		Provisioner:    new(packersdk.MockProvisioner),
+	}
+
+	err := prov.Provision(context.Background(), ui, new(packersdk.MockCommunicator), make(map[string]interface{}))
+	if err != nil {
+		t.Fatalf("prov failed: %v", err)
+	}
+
+	// one "Pausing" line plus at least one countdown line
+	if len(ui.said) < 2 {
+		t.Fatalf("expected countdown messages, got %d: %v", len(ui.said), ui.said)
+	}
+}
+
+func TestPausedProvisionerProvision_noCountdownWhenMachineReadable(t *testing.T) {
+	ui := &sayRecorderUi{}
+	prov := &PausedProvisioner{
+		PauseBefore:    150 * time.Millisecond,
+		updateInterval: 30 * time.Millisecond,
+		Provisioner:    new(packersdk.MockProvisioner),
+	}
+
+	ctx := context.WithValue(context.Background(), machineReadableCtxKey{}, true)
+	err := prov.Provision(ctx, ui, new(packersdk.MockCommunicator), make(map[string]interface{}))
+	if err != nil {
+		t.Fatalf("prov failed: %v", err)
+	}
+
+	// only the "Pausing" line, no countdown
+	if len(ui.said) != 1 {
+		t.Fatalf("expected only the pausing message, got %d: %v", len(ui.said), ui.said)
+	}
+}
+
+// cancelDuringSayUi cancels the context during the first countdown message and
+// blocks until after the pause has expired.
+type cancelDuringSayUi struct {
+	packersdk.Ui
+	cancel context.CancelFunc
+	block  time.Duration
+	calls  int
+}
+
+func (u *cancelDuringSayUi) Say(string) {
+	u.calls++
+	if u.calls == 2 {
+		u.cancel()
+		time.Sleep(u.block)
+	}
+}
+
+func TestPausedProvisionerProvision_cancelWhileSayBlocks(t *testing.T) {
+	// Repeat because select picks randomly between ready cases.
+	for i := 0; i < 20; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		mock := new(packersdk.MockProvisioner)
+		prov := &PausedProvisioner{
+			PauseBefore:    40 * time.Millisecond,
+			updateInterval: 10 * time.Millisecond,
+			Provisioner:    mock,
+		}
+		ui := &cancelDuringSayUi{cancel: cancel, block: 60 * time.Millisecond}
+
+		err := prov.Provision(ctx, ui, new(packersdk.MockCommunicator), make(map[string]interface{}))
+		cancel()
+		if err != context.Canceled {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if mock.ProvCalled {
+			t.Fatal("provisioner started after cancellation")
+		}
+	}
+}
+
+func TestPausedProvisionerProvision_neverReportsZero(t *testing.T) {
+	ui := &sayRecorderUi{}
+	prov := &PausedProvisioner{
+		PauseBefore:    200 * time.Millisecond,
+		updateInterval: 50 * time.Millisecond,
+		Provisioner:    new(packersdk.MockProvisioner),
+	}
+
+	err := prov.Provision(context.Background(), ui, new(packersdk.MockCommunicator), make(map[string]interface{}))
+	if err != nil {
+		t.Fatalf("prov failed: %v", err)
+	}
+	if len(ui.said) < 2 {
+		t.Fatalf("expected countdown messages, got %v", ui.said)
+	}
+	for _, msg := range ui.said[1:] {
+		if !strings.HasPrefix(msg, "1 second left") {
+			t.Fatalf("unexpected countdown message: %q", msg)
+		}
+	}
+}
+
+func TestIsMachineReadableUi_wrapped(t *testing.T) {
+	ui := &TimestampedUi{Ui: &TargetedUI{Ui: &MachineReadableUi{}}}
+	if !isMachineReadableUi(ui) {
+		t.Fatal("expected wrapped MachineReadableUi to be detected")
 	}
 }
 

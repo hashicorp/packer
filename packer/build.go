@@ -271,6 +271,10 @@ func (b *CoreBuild) Run(ctx context.Context, originalUi packersdk.Ui) ([]packers
 		panic("Prepare must be called first")
 	}
 
+	// Provisioner wrappers can't inspect the UI they receive (it's an RPC
+	// client), so tell them here whether the real UI is machine-readable.
+	machineReadable := isMachineReadableUi(originalUi)
+
 	// Copy the hooks
 	hooks := make(map[string][]packersdk.Hook)
 	for hookName, hookList := range b.hooks {
@@ -308,7 +312,8 @@ func (b *CoreBuild) Run(ctx context.Context, originalUi packersdk.Ui) ([]packers
 		}
 
 		hooks[packersdk.HookProvision] = append(hooks[packersdk.HookProvision], &ProvisionHook{
-			Provisioners: hookedProvisioners,
+			Provisioners:    hookedProvisioners,
+			MachineReadable: machineReadable,
 		})
 	}
 
@@ -319,7 +324,8 @@ func (b *CoreBuild) Run(ctx context.Context, originalUi packersdk.Ui) ([]packers
 			b.CleanupProvisioner.PType,
 		}
 		hooks[packersdk.HookCleanupProvision] = []packersdk.Hook{&ProvisionHook{
-			Provisioners: []*HookedProvisioner{hookedCleanupProvisioner},
+			Provisioners:    []*HookedProvisioner{hookedCleanupProvisioner},
+			MachineReadable: machineReadable,
 		}}
 	}
 
