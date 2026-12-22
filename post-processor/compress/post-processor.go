@@ -163,7 +163,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "bzip2":
 		ui.Say(fmt.Sprintf("Using bzip2 compression with 1 core for %s (library does not support MT)",
 			target))
@@ -171,7 +170,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "lz4":
 		ui.Say(fmt.Sprintf("Using lz4 compression with %d cores for %s",
 			runtime.GOMAXPROCS(-1), target))
@@ -179,7 +177,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "xz":
 		ui.Say(fmt.Sprintf("Using xz compression with 1 core for %s (library does not support MT)",
 			target))
@@ -187,7 +184,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "pgzip":
 		ui.Say(fmt.Sprintf("Using pgzip compression with %d cores for %s",
 			runtime.GOMAXPROCS(-1), target))
@@ -196,10 +192,18 @@ func (p *PostProcessor) PostProcess(
 			return nil, false, false,
 				fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	default:
 		output = outputFile
 	}
+	// Close the compression writer on early returns. The success path closes it
+	// explicitly below so its error is reported, and some writers (lz4) are not
+	// safe to close twice.
+	outputClosed := false
+	defer func() {
+		if !outputClosed && output != outputFile {
+			output.Close()
+		}
+	}()
 
 	compression := p.config.Algorithm
 	if compression == "" {
@@ -246,11 +250,12 @@ func (p *PostProcessor) PostProcess(
 	}
 
 	// Writers flush buffered data and trailers on close, so the archive is only
-	// complete once these succeed. The deferred calls above cover early returns.
+	// complete once these succeed.
 	if output != outputFile {
 		if err := output.Close(); err != nil {
 			return nil, false, false, fmt.Errorf("failed to finish writing %s: %s", target, err)
 		}
+		outputClosed = true
 	}
 	if err := outputFile.Close(); err != nil {
 		return nil, false, false, fmt.Errorf("failed to close %s: %s", target, err)
