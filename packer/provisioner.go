@@ -247,19 +247,27 @@ func (p *PausedProvisioner) Provision(ctx context.Context, ui packersdk.Ui, comm
 			waiting = false
 		case <-tick:
 			if left := time.Until(deadline); left > 0 {
+				// Never round a positive remainder down to zero.
+				shown := max(left.Round(time.Second), time.Second)
 				ui.Say(fmt.Sprintf("%s left until the next provisioner",
-					durafmt.Parse(left.Round(time.Second)).LimitFirstN(2)))
+					durafmt.Parse(shown).LimitFirstN(2)))
 			}
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
 
+	// The timer and cancellation can be ready at the same time, for example
+	// when ui.Say blocks past the deadline, and select then picks either one.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	return p.Provisioner.Provision(ctx, ui, comm, generatedData)
 }
 
-// isMachineReadableUi reports whether ui, possibly wrapped in TargetedUI,
-// is a MachineReadableUi. It only works on the main-process UI, not on UIs
+// isMachineReadableUi reports whether ui, possibly wrapped in TargetedUI or
+// TimestampedUi, is a MachineReadableUi. It only works on the main-process UI, not on UIs
 // received over RPC.
 func isMachineReadableUi(ui packersdk.Ui) bool {
 	for {
@@ -267,6 +275,8 @@ func isMachineReadableUi(ui packersdk.Ui) bool {
 		case *MachineReadableUi:
 			return true
 		case *TargetedUI:
+			ui = u.Ui
+		case *TimestampedUi:
 			ui = u.Ui
 		default:
 			return false
