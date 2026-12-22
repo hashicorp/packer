@@ -289,3 +289,35 @@ func TestArchive(t *testing.T) {
 	}
 
 }
+
+// Most writers buffer their input, so running out of disk space may only be
+// reported when they are closed.
+func TestPostProcess_outputWriteError(t *testing.T) {
+	const devFull = "/dev/full"
+	if _, err := os.Stat(devFull); err != nil {
+		t.Skipf("%s is not available: %s", devFull, err)
+	}
+
+	for _, format := range []string{"tar", "zip", "gz", "tar.gz", "lz4", "xz", "bzip2", "bgzf"} {
+		t.Run(format, func(t *testing.T) {
+			ui, artifact, err := setup(t)
+			if err != nil {
+				t.Fatalf("Error bootstrapping test: %s", err)
+			}
+			defer func() { _ = artifact.Destroy() }()
+
+			compressor := PostProcessor{}
+			if err := compressor.Configure(map[string]interface{}{
+				"output": devFull,
+				"format": format,
+			}); err != nil {
+				t.Fatalf("Failed to configure post-processor: %s", err)
+			}
+
+			_, _, _, err = compressor.PostProcess(context.Background(), ui, artifact)
+			if err == nil || !strings.Contains(err.Error(), "no space left on device") {
+				t.Fatalf("expected a \"no space left on device\" error, got: %v", err)
+			}
+		})
+	}
+}

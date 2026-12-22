@@ -163,7 +163,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "bzip2":
 		ui.Say(fmt.Sprintf("Using bzip2 compression with 1 core for %s (library does not support MT)",
 			target))
@@ -171,7 +170,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "lz4":
 		ui.Say(fmt.Sprintf("Using lz4 compression with %d cores for %s",
 			runtime.GOMAXPROCS(-1), target))
@@ -179,7 +177,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "xz":
 		ui.Say(fmt.Sprintf("Using xz compression with 1 core for %s (library does not support MT)",
 			target))
@@ -187,7 +184,6 @@ func (p *PostProcessor) PostProcess(
 		if err != nil {
 			return nil, false, false, fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	case "pgzip":
 		ui.Say(fmt.Sprintf("Using pgzip compression with %d cores for %s",
 			runtime.GOMAXPROCS(-1), target))
@@ -196,10 +192,18 @@ func (p *PostProcessor) PostProcess(
 			return nil, false, false,
 				fmt.Errorf(errTmpl, p.config.Algorithm, err)
 		}
-		defer output.Close()
 	default:
 		output = outputFile
 	}
+	// Close the compression writer on early returns. The success path closes it
+	// explicitly below so its error is reported, and some writers (lz4) are not
+	// safe to close twice.
+	outputClosed := false
+	defer func() {
+		if !outputClosed && output != outputFile {
+			output.Close()
+		}
+	}()
 
 	compression := p.config.Algorithm
 	if compression == "" {
@@ -243,6 +247,18 @@ func (p *PostProcessor) PostProcess(
 			return nil, false, false, fmt.Errorf("Failed to compress %s: %s",
 				archiveFile, err)
 		}
+	}
+
+	// Writers flush buffered data and trailers on close, so the archive is only
+	// complete once these succeed.
+	if output != outputFile {
+		if err := output.Close(); err != nil {
+			return nil, false, false, fmt.Errorf("failed to finish writing %s: %s", target, err)
+		}
+		outputClosed = true
+	}
+	if err := outputFile.Close(); err != nil {
+		return nil, false, false, fmt.Errorf("failed to close %s: %s", target, err)
 	}
 
 	ui.Say(fmt.Sprintf("Archive %s completed", target))
@@ -376,7 +392,6 @@ func makePgzipWriter(output io.WriteCloser, compressionLevel int) (io.WriteClose
 
 func createTarArchive(files []string, output io.WriteCloser) error {
 	archive := tar.NewWriter(output)
-	defer archive.Close()
 
 	for _, path := range files {
 		file, err := os.Open(path)
@@ -406,12 +421,11 @@ func createTarArchive(files []string, output io.WriteCloser) error {
 			return fmt.Errorf("Failed to copy %s data to archive: %s", path, err)
 		}
 	}
-	return nil
+	return archive.Close()
 }
 
 func createZipArchive(files []string, output io.WriteCloser) error {
 	archive := zip.NewWriter(output)
-	defer archive.Close()
 
 	for _, path := range files {
 		path = filepath.ToSlash(path)
@@ -432,5 +446,5 @@ func createZipArchive(files []string, output io.WriteCloser) error {
 			return fmt.Errorf("Failed to copy %s data to archive: %s", path, err)
 		}
 	}
-	return nil
+	return archive.Close()
 }
