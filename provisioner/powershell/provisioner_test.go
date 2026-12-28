@@ -939,6 +939,148 @@ func TestProvision_createCommandText(t *testing.T) {
 	}
 }
 
+func TestProvisionerPrepare_DockerHostExitCode(t *testing.T) {
+	tempFile, err := os.CreateTemp("", "packer")
+	if err != nil {
+		t.Fatalf("error tempfile: %s", err)
+	}
+	defer os.Remove(tempFile.Name())
+	defer tempFile.Close()
+
+	inlineConfig := testConfig()
+	inlineConfig["packer_builder_type"] = "docker"
+
+	var inline Provisioner
+	if err := inline.Prepare(inlineConfig); err != nil {
+		t.Fatalf("inline prepare: %s", err)
+	}
+
+	wantInline := `powershell -executionpolicy bypass -file {{.Path}}; exit $LastExitCode`
+	if inline.config.ExecuteCommand != wantInline {
+		t.Fatalf("docker inline execute command should preserve the script exit status, got %q", inline.config.ExecuteCommand)
+	}
+	if inline.config.ElevatedExecuteCommand != `powershell -executionpolicy bypass -file {{.Path}}` {
+		t.Fatalf("docker elevated inline command must stay cmd-compatible, got %q", inline.config.ElevatedExecuteCommand)
+	}
+
+	scriptConfig := testConfig()
+	delete(scriptConfig, "inline")
+	scriptConfig["script"] = tempFile.Name()
+	scriptConfig["packer_builder_type"] = "docker"
+
+	var script Provisioner
+	if err := script.Prepare(scriptConfig); err != nil {
+		t.Fatalf("script prepare: %s", err)
+	}
+
+	// The Docker communicator runs the command inside PowerShell, which would
+	// expand an unescaped $LastExitCode before the script runs.
+	if strings.Contains(script.config.ExecuteCommand, `exit $LastExitCode }"`) {
+		t.Fatalf("docker script command still expands $LastExitCode before the script runs: %s", script.config.ExecuteCommand)
+	}
+	if !strings.Contains(script.config.ExecuteCommand, "exit `$LastExitCode") {
+		t.Fatalf("docker script command should escape $LastExitCode, got %q", script.config.ExecuteCommand)
+	}
+	if !strings.HasSuffix(script.config.ExecuteCommand, `; exit $LastExitCode`) {
+		t.Fatalf("docker script command should exit with the script status, got %q", script.config.ExecuteCommand)
+	}
+	if !strings.Contains(script.config.ElevatedExecuteCommand, `exit $LastExitCode }"`) {
+		t.Fatalf("docker elevated script command must stay cmd-compatible, got %q", script.config.ElevatedExecuteCommand)
+	}
+	if strings.Contains(script.config.ElevatedExecuteCommand, "exit `$LastExitCode") {
+		t.Fatalf("docker elevated script command must not escape $LastExitCode for cmd.exe, got %q", script.config.ElevatedExecuteCommand)
+	}
+
+	pwshConfig := testConfig()
+	delete(pwshConfig, "inline")
+	pwshConfig["script"] = tempFile.Name()
+	pwshConfig["packer_builder_type"] = "docker"
+	pwshConfig["use_pwsh"] = true
+
+	var pwsh Provisioner
+	if err := pwsh.Prepare(pwshConfig); err != nil {
+		t.Fatalf("pwsh prepare: %s", err)
+	}
+	if !strings.Contains(pwsh.config.ExecuteCommand, "exit `$LastExitCode") || !strings.HasSuffix(pwsh.config.ExecuteCommand, `; exit $LastExitCode`) {
+		t.Fatalf("docker pwsh script command should preserve exit status, got %q", pwsh.config.ExecuteCommand)
+	}
+}
+
+func TestProvisionerProvision_DockerHostInlineExitCode(t *testing.T) {
+	config := testConfigWithSkipClean()
+	config["remote_path"] = "c:/Windows/Temp/inlineScript.ps1"
+	config["packer_builder_type"] = "docker"
+
+	ui := testUi()
+	p := new(Provisioner)
+	comm := new(packersdk.MockCommunicator)
+	comm.StartExitStatus = 7
+	if err := p.Prepare(config); err != nil {
+		t.Fatalf("prepare: %s", err)
+	}
+
+	err := p.Provision(context.Background(), ui, comm, generatedData())
+	if err == nil {
+		t.Fatal("non-zero docker inline exit status should fail the provisioner")
+	}
+
+	cmd := comm.StartCmd.Command
+	re := regexp.MustCompile(`powershell -executionpolicy bypass -file c:/Windows/Temp/inlineScript.ps1; exit \$LastExitCode`)
+	if !re.MatchString(cmd) {
+		t.Fatalf("Got unexpected docker inline command: %s", cmd)
+	}
+}
+
+func TestProvisionerProvision_DockerHostValidExitCodes(t *testing.T) {
+	config := testConfigWithSkipClean()
+	config["remote_path"] = "c:/Windows/Temp/inlineScript.ps1"
+	config["packer_builder_type"] = "docker"
+	config["valid_exit_codes"] = []int{0, 7}
+
+	ui := testUi()
+	p := new(Provisioner)
+	comm := new(packersdk.MockCommunicator)
+	comm.StartExitStatus = 7
+	if err := p.Prepare(config); err != nil {
+		t.Fatalf("prepare: %s", err)
+	}
+
+	if err := p.Provision(context.Background(), ui, comm, generatedData()); err != nil {
+		t.Fatalf("valid_exit_codes should allow docker exit status 7: %s", err)
+	}
+
+	cmd := comm.StartCmd.Command
+	if !strings.HasSuffix(cmd, `; exit $LastExitCode`) {
+		t.Fatalf("docker command should preserve exit status for valid_exit_codes, got %q", cmd)
+	}
+}
+
+func TestProvision_createCommandTextDockerElevated(t *testing.T) {
+	config := testConfig()
+	config["remote_path"] = "c:/Windows/Temp/script.ps1"
+	config["packer_builder_type"] = "docker"
+	config["elevated_user"] = "vagrant"
+	config["elevated_password"] = "vagrant"
+
+	p := new(Provisioner)
+	comm := new(packersdk.MockCommunicator)
+	p.communicator = comm
+	p.generatedData = generatedData()
+	if err := p.Prepare(config); err != nil {
+		t.Fatalf("prepare: %s", err)
+	}
+
+	cmd, err := p.createCommandText()
+	if err != nil {
+		t.Fatalf("createCommandText: %s", err)
+	}
+
+	re := regexp.MustCompile(`powershell -executionpolicy bypass -file "C:/Windows/Temp/packer-elevated-shell-[[:alnum:]]{8}-[[:alnum:]]{4}-[[:alnum:]]{4}-[[:alnum:]]{4}-[[:alnum:]]{12}\.ps1"; exit \$LastExitCode`)
+	if !re.MatchString(cmd) {
+		t.Fatalf("Got unexpected docker elevated command: %s", cmd)
+	}
+}
+
 func TestProvision_createCommandTextNoneExecutionPolicy(t *testing.T) {
 	config := testConfig()
 	config["remote_path"] = "c:/Windows/Temp/script.ps1"
