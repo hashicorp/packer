@@ -128,21 +128,45 @@ type Provisioner struct {
 	generatedData map[string]interface{}
 }
 
+// dockerWindowsHost reports whether remote commands are executed by the Docker
+// Windows container communicator, which runs `powershell (command)`. In that
+// host, a nested powershell.exe updates $LastExitCode but the host process
+// exits 0 unless the command ends with an explicit exit. The same host also
+// expands $LastExitCode inside double-quoted strings before the script runs.
+func (p *Provisioner) dockerWindowsHost() bool {
+	return strings.EqualFold(p.config.PackerBuilderType, "docker")
+}
+
+// powerShellHostExitSuffix makes the Docker PowerShell host process exit with
+// the nested command's status. It must stay outside any double-quoted string
+// so $LastExitCode is evaluated after the script runs.
+const powerShellHostExitSuffix = `; exit $LastExitCode`
+
 func (p *Provisioner) defaultExecuteCommand() string {
+	return p.executeCommand(false)
+}
 
+func (p *Provisioner) executeCommand(powerShellHost bool) string {
+	var cmd string
 	if p.config.ExecutionPolicy == ExecutionPolicyNone {
-		return `-file {{.Path}}`
-	}
-
-	if p.config.UsePwsh {
-		return fmt.Sprintf(`pwsh -executionpolicy %s -file {{.Path}}`, p.config.ExecutionPolicy)
+		cmd = `-file {{.Path}}`
+	} else if p.config.UsePwsh {
+		cmd = fmt.Sprintf(`pwsh -executionpolicy %s -file {{.Path}}`, p.config.ExecutionPolicy)
 	} else {
-		return fmt.Sprintf(`powershell -executionpolicy %s -file {{.Path}}`, p.config.ExecutionPolicy)
+		cmd = fmt.Sprintf(`powershell -executionpolicy %s -file {{.Path}}`, p.config.ExecutionPolicy)
 	}
 
+	if powerShellHost && p.config.ExecutionPolicy != ExecutionPolicyNone {
+		cmd += powerShellHostExitSuffix
+	}
+	return cmd
 }
 
 func (p *Provisioner) defaultScriptCommand() string {
+	return p.scriptCommand(false)
+}
+
+func (p *Provisioner) scriptCommand(powerShellHost bool) string {
 	baseCmd := `& { if (Test-Path variable:global:ProgressPreference)` +
 		`{set-variable -name variable:global:ProgressPreference -value 'SilentlyContinue'};`
 
@@ -150,18 +174,31 @@ func (p *Provisioner) defaultScriptCommand() string {
 		baseCmd += fmt.Sprintf(`Set-PsDebug -Trace %d;`, p.config.DebugMode)
 	}
 
-	baseCmd += `. {{.Vars}}; &'{{.Path}}'; exit $LastExitCode }`
+	// On a PowerShell host the script block is passed as a double-quoted
+	// argument, so $LastExitCode must be escaped or it expands before the
+	// script runs. cmd.exe hosts must keep the unescaped form because they
+	// pass the backtick through to PowerShell.
+	exitStmt := `exit $LastExitCode`
+	if powerShellHost && p.config.ExecutionPolicy != ExecutionPolicyNone {
+		exitStmt = "exit `$LastExitCode"
+	}
+	baseCmd += `. {{.Vars}}; &'{{.Path}}'; ` + exitStmt + ` }`
 
 	if p.config.ExecutionPolicy == ExecutionPolicyNone {
 		return baseCmd
 	}
 
+	var cmd string
 	if p.config.UsePwsh {
-		return fmt.Sprintf(`pwsh -executionpolicy %s -command "%s"`, p.config.ExecutionPolicy, baseCmd)
+		cmd = fmt.Sprintf(`pwsh -executionpolicy %s -command "%s"`, p.config.ExecutionPolicy, baseCmd)
 	} else {
-		return fmt.Sprintf(`powershell -executionpolicy %s "%s"`, p.config.ExecutionPolicy, baseCmd)
+		cmd = fmt.Sprintf(`powershell -executionpolicy %s "%s"`, p.config.ExecutionPolicy, baseCmd)
 	}
 
+	if powerShellHost {
+		cmd += powerShellHostExitSuffix
+	}
+	return cmd
 }
 
 func (p *Provisioner) ConfigSpec() hcldec.ObjectSpec { return p.config.FlatMapstructure().HCL2Spec() }
@@ -243,12 +280,16 @@ func (p *Provisioner) Prepare(raws ...interface{}) error {
 			errors.New("Only a script file or an inline script can be specified, not both."))
 	}
 
+	// Elevated commands are launched by cmd.exe from a scheduled task, so they
+	// keep the cmd-compatible form even when the communicator host is PowerShell.
+	powerShellHost := p.dockerWindowsHost()
+
 	if p.config.ExecuteCommand == "" {
 		if p.config.Inline != nil && len(p.config.Scripts) == 0 {
-			p.config.ExecuteCommand = p.defaultExecuteCommand()
+			p.config.ExecuteCommand = p.executeCommand(powerShellHost)
 			log.Printf("Using inline default execute command %s", p.config.ExecuteCommand)
 		} else {
-			p.config.ExecuteCommand = p.defaultScriptCommand()
+			p.config.ExecuteCommand = p.scriptCommand(powerShellHost)
 			log.Printf("Using script default execute command %s", p.config.ExecuteCommand)
 		}
 
@@ -256,10 +297,10 @@ func (p *Provisioner) Prepare(raws ...interface{}) error {
 
 	if p.config.ElevatedExecuteCommand == "" {
 		if p.config.Inline != nil && len(p.config.Scripts) == 0 {
-			p.config.ElevatedExecuteCommand = p.defaultExecuteCommand()
+			p.config.ElevatedExecuteCommand = p.executeCommand(false)
 			log.Printf("Using inline default elevated execute command %s", p.config.ElevatedExecuteCommand)
 		} else {
-			p.config.ElevatedExecuteCommand = p.defaultScriptCommand()
+			p.config.ElevatedExecuteCommand = p.scriptCommand(false)
 			log.Printf("Using script default elevated execute command %s", p.config.ElevatedExecuteCommand)
 		}
 	}
@@ -635,6 +676,12 @@ func (p *Provisioner) createCommandTextPrivileged() (command string, err error) 
 	command, err = guestexec.GenerateElevatedRunner(command, p)
 	if err != nil {
 		return "", fmt.Errorf("Error generating elevated runner: %s", err)
+	}
+
+	// The elevated runner is started with powershell.exe -file. On the Docker
+	// Windows PowerShell host that nested process exit code is otherwise lost.
+	if p.dockerWindowsHost() {
+		command += powerShellHostExitSuffix
 	}
 
 	return command, err

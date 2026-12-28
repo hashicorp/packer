@@ -1,5 +1,13 @@
 # 📦 Changelog
 
+## Unreleased
+
+### BUG FIXES:
+
+* provisioner/powershell: preserve non-zero PowerShell exit codes for inline
+  and script provisioners on Docker Windows containers so a failed script
+  stops the build. `valid_exit_codes` and elevated execution keep working.
+
 ## 1.16.3 (November 25, 2026)
 
 ### NOTES:
