@@ -1,5 +1,14 @@
 # 📦 Changelog
 
+## Unreleased
+
+### BUG FIXES:
+
+* provisioner/powershell: do not mutate a directory `remote_path` across scripts,
+  so later scripts no longer overwrite the first script; a directory path
+  ending in a backslash is now recognised on Unix as well.
+  [GH-13778](https://github.com/hashicorp/packer/pull/13778)
+
 ## 1.16.3 (November 25, 2026)
 
 ### NOTES:
