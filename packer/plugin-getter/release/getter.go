@@ -115,6 +115,9 @@ func (g *Getter) Get(what string, opts plugingetter.GetOptions) (io.ReadCloser, 
 
 	resp, err := g.HttpClient.Do(req)
 	if err != nil || resp.StatusCode >= 400 {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		log.Printf("[ERROR] Got error while trying getting data from releases.hashicorp.com, %v", err)
 		return nil, plugingetter.HTTPFailure
 	}
