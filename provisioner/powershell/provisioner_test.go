@@ -515,6 +515,72 @@ func TestProvisionerProvision_Inline(t *testing.T) {
 	}
 }
 
+type recordingCommunicator struct {
+	packersdk.MockCommunicator
+	uploads []string
+}
+
+func (c *recordingCommunicator) Upload(path string, r io.Reader, fi *os.FileInfo) error {
+	c.uploads = append(c.uploads, path)
+	_, err := io.Copy(io.Discard, r)
+	return err
+}
+
+func TestRemoteScriptPath(t *testing.T) {
+	tests := []struct {
+		name       string
+		remotePath string
+		scriptName string
+		want       string
+	}{
+		{"forward slash directory", "C:/tmp/", "a.ps1", "C:/tmp/a.ps1"},
+		{"backslash directory", `C:\tmp\`, "a.ps1", `C:\tmp\a.ps1`},
+		{"exact file path", "C:/tmp/script.ps1", "a.ps1", "C:/tmp/script.ps1"},
+		{"no trailing separator", "C:/tmp", "a.ps1", "C:/tmp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, remoteScriptPath(tt.remotePath, tt.scriptName))
+		})
+	}
+}
+
+func TestProvisionerProvision_DirectoryRemotePathMultipleScripts(t *testing.T) {
+	for _, remotePath := range []string{"C:/tmp/", `C:\tmp\`} {
+		t.Run(remotePath, func(t *testing.T) {
+			dir := t.TempDir()
+			var scripts []string
+			for _, name := range []string{"a.ps1", "b.ps1"} {
+				path := dir + "/" + name
+				if err := os.WriteFile(path, []byte("Write-Host hi"), 0o600); err != nil {
+					t.Fatalf("writing script: %s", err)
+				}
+				scripts = append(scripts, path)
+			}
+			config := testConfig()
+			config["scripts"] = scripts
+			config["remote_path"] = remotePath
+			p := new(Provisioner)
+			if err := p.Prepare(config); err != nil {
+				t.Fatalf("Prepare: %s", err)
+			}
+			comm := &recordingCommunicator{}
+			ui := &packersdk.BasicUi{Writer: io.Discard}
+			if err := p.Provision(context.Background(), ui, comm, nil); err != nil {
+				t.Fatalf("Provision: %s", err)
+			}
+			var got []string
+			for _, upload := range comm.uploads {
+				if strings.HasPrefix(upload, remotePath) {
+					got = append(got, upload)
+				}
+			}
+			assert.Equal(t, []string{remotePath + "a.ps1", remotePath + "b.ps1"}, got)
+			assert.Equal(t, remotePath, p.config.RemotePath)
+		})
+	}
+}
+
 func TestProvisionerProvision_Scripts(t *testing.T) {
 	tempFile, _ := os.CreateTemp("", "packer")
 	defer os.Remove(tempFile.Name())
@@ -920,7 +986,7 @@ func TestProvision_createCommandText(t *testing.T) {
 
 	// Non-elevated
 	p.generatedData = make(map[string]interface{})
-	cmd, _ := p.createCommandText()
+	cmd, _ := p.createCommandText(p.config.RemotePath)
 
 	re := regexp.MustCompile(`powershell -executionpolicy bypass -file c:/Windows/Temp/script.ps1`)
 	matched := re.MatchString(cmd)
@@ -931,7 +997,7 @@ func TestProvision_createCommandText(t *testing.T) {
 	// Elevated
 	p.config.ElevatedUser = "vagrant"
 	p.config.ElevatedPassword = "vagrant"
-	cmd, _ = p.createCommandText()
+	cmd, _ = p.createCommandText(p.config.RemotePath)
 	re = regexp.MustCompile(`powershell -executionpolicy bypass -file "C:/Windows/Temp/packer-elevated-shell-[[:alnum:]]{8}-[[:alnum:]]{4}-[[:alnum:]]{4}-[[:alnum:]]{4}-[[:alnum:]]{12}\.ps1"`)
 	matched = re.MatchString(cmd)
 	if !matched {
@@ -952,7 +1018,7 @@ func TestProvision_createCommandTextNoneExecutionPolicy(t *testing.T) {
 	// Non-elevated
 	p.generatedData = make(map[string]interface{})
 
-	cmd, _ := p.createCommandText()
+	cmd, _ := p.createCommandText(p.config.RemotePath)
 	re := regexp.MustCompile(`-file c:/Windows/Temp/script.ps1`)
 	matched := re.MatchString(cmd)
 	if !matched {
