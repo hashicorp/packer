@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -366,17 +365,14 @@ func (p *Provisioner) Provision(ctx context.Context, ui packersdk.Ui, comm packe
 		if err != nil {
 			return fmt.Errorf("Error stating powershell script: %s", err)
 		}
-		if os.IsPathSeparator(p.config.RemotePath[len(p.config.RemotePath)-1]) {
-			// path is a directory
-			p.config.RemotePath += filepath.Base(fi.Name())
-		}
+		remotePath := remoteScriptPath(p.config.RemotePath, fi.Name())
 		f, err := os.Open(path)
 		if err != nil {
 			return fmt.Errorf("Error opening powershell script: %s", err)
 		}
 		defer f.Close()
 
-		command, err := p.createCommandText()
+		command, err := p.createCommandText(remotePath)
 		if err != nil {
 			return fmt.Errorf("Error processing command: %s", err)
 		}
@@ -390,7 +386,7 @@ func (p *Provisioner) Provision(ctx context.Context, ui packersdk.Ui, comm packe
 			if _, err := f.Seek(0, 0); err != nil {
 				return err
 			}
-			if err := comm.Upload(p.config.RemotePath, f, &fi); err != nil {
+			if err := comm.Upload(remotePath, f, &fi); err != nil {
 				return fmt.Errorf("Error uploading script: %s", err)
 			}
 
@@ -405,7 +401,7 @@ func (p *Provisioner) Provision(ctx context.Context, ui packersdk.Ui, comm packe
 		f.Close()
 
 		// Record every other uploaded script file so we can clean it up later
-		uploadedScripts = append(uploadedScripts, p.config.RemotePath)
+		uploadedScripts = append(uploadedScripts, remotePath)
 
 		log.Printf("%s returned with exit code %d", p.config.RemotePath, cmd.ExitStatus())
 		if err := p.config.ValidExitCode(cmd.ExitStatus()); err != nil {
@@ -583,16 +579,26 @@ func (p *Provisioner) uploadEnvVars(flattenedEnvVars string) (err error) {
 	return
 }
 
-func (p *Provisioner) createCommandText() (command string, err error) {
+// remoteScriptPath returns the remote path for a single script. When
+// remotePath names a directory (it ends in "/" or "\"), the script name is
+// appended; otherwise remotePath is returned exactly as configured.
+func remoteScriptPath(remotePath, scriptName string) string {
+	if strings.HasSuffix(remotePath, "/") || strings.HasSuffix(remotePath, `\`) {
+		return remotePath + scriptName
+	}
+	return remotePath
+}
+
+func (p *Provisioner) createCommandText(remotePath string) (command string, err error) {
 	// Return the interpolated command
 	if p.config.ElevatedUser == "" {
-		return p.createCommandTextNonPrivileged()
+		return p.createCommandTextNonPrivileged(remotePath)
 	} else {
-		return p.createCommandTextPrivileged()
+		return p.createCommandTextPrivileged(remotePath)
 	}
 }
 
-func (p *Provisioner) createCommandTextNonPrivileged() (command string, err error) {
+func (p *Provisioner) createCommandTextNonPrivileged(remotePath string) (command string, err error) {
 	// Prepare everything needed to enable the required env vars within the
 	// remote environment
 	err = p.prepareEnvVars(false)
@@ -601,7 +607,7 @@ func (p *Provisioner) createCommandTextNonPrivileged() (command string, err erro
 	}
 
 	ctxData := p.generatedData
-	ctxData["Path"] = p.config.RemotePath
+	ctxData["Path"] = remotePath
 	ctxData["Vars"] = p.config.RemoteEnvVarPath
 	p.config.ctx.Data = ctxData
 
@@ -615,7 +621,7 @@ func (p *Provisioner) createCommandTextNonPrivileged() (command string, err erro
 	return command, nil
 }
 
-func (p *Provisioner) createCommandTextPrivileged() (command string, err error) {
+func (p *Provisioner) createCommandTextPrivileged(remotePath string) (command string, err error) {
 	// Prepare everything needed to enable the required env vars within the
 	// remote environment
 	err = p.prepareEnvVars(true)
@@ -623,7 +629,7 @@ func (p *Provisioner) createCommandTextPrivileged() (command string, err error) 
 		return "", err
 	}
 	ctxData := p.generatedData
-	ctxData["Path"] = p.config.RemotePath
+	ctxData["Path"] = remotePath
 	ctxData["Vars"] = p.config.RemoteEnvVarPath
 	p.config.ctx.Data = ctxData
 
