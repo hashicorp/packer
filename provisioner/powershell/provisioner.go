@@ -403,7 +403,7 @@ func (p *Provisioner) Provision(ctx context.Context, ui packersdk.Ui, comm packe
 		// Record every other uploaded script file so we can clean it up later
 		uploadedScripts = append(uploadedScripts, remotePath)
 
-		log.Printf("%s returned with exit code %d", p.config.RemotePath, cmd.ExitStatus())
+		log.Printf("%s returned with exit code %d", remotePath, cmd.ExitStatus())
 		if err := p.config.ValidExitCode(cmd.ExitStatus()); err != nil {
 			return err
 		}
